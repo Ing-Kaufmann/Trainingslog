@@ -279,6 +279,45 @@ function renderBadgeOnly() {
 function persistPlan(next) { state.plan = next; saveKey(LS_PLAN, next); flashSaved(); }
 function persistSessions(next) { state.sessions = next; saveKey(LS_SESSIONS, next); flashSaved(); }
 
+// ---------- Backup: Export / Import ----------
+function exportBackup() {
+  const payload = { app: "trainingslog", exportedAt: new Date().toISOString(), plan: state.plan, sessions: state.sessions };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `trainingslog-backup-${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+function importBackup(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(reader.result);
+      if (!data || !data.plan || !Array.isArray(data.sessions)) {
+        alert("Diese Datei sieht nicht wie ein gültiges Trainingslog-Backup aus.");
+        return;
+      }
+      const ok = confirm("Import überschreibt deine aktuellen Daten auf diesem Gerät. Fortfahren?");
+      if (!ok) return;
+      persistPlan(data.plan);
+      persistSessions(data.sessions);
+      render();
+      alert("Backup importiert.");
+    } catch (e) {
+      alert("Datei konnte nicht gelesen werden: " + e.message);
+    }
+    event.target.value = "";
+  };
+  reader.readAsText(file);
+}
+
 // ---------- plan mutations ----------
 function addDay() {
   const next = { ...state.plan, days: [...state.plan.days, { id: uid(), name: "Neuer Tag", subtitle: "", exercises: [] }] };
@@ -537,7 +576,18 @@ function renderPlanView() {
     html += `</div>`;
   });
 
-  html += `<button class="tl-btn tl-btn-ghost" style="width:100%;margin-top:4px;" onclick="addDay()">+ Trainingstag hinzufügen</button></div>`;
+  html += `<button class="tl-btn tl-btn-ghost" style="width:100%;margin-top:4px;" onclick="addDay()">+ Trainingstag hinzufügen</button>
+
+  <div class="tl-card" style="padding:16px;margin-top:20px;">
+    <div class="tl-display" style="font-size:15px;margin-bottom:6px;">Daten-Backup</div>
+    <div class="tl-tag" style="margin-bottom:12px;line-height:1.5;">Vor einem Handywechsel exportieren und die Datei sichern (z.B. per Mail an dich selbst oder in der Cloud). Auf dem neuen Gerät hier wieder importieren.</div>
+    <div style="display:flex;gap:10px;">
+      <button class="tl-btn tl-btn-ghost" style="flex:1;" onclick="exportBackup()">⬇ Exportieren</button>
+      <button class="tl-btn tl-btn-ghost" style="flex:1;" onclick="document.getElementById('tl-import-input').click()">⬆ Importieren</button>
+    </div>
+    <input type="file" id="tl-import-input" accept="application/json" style="display:none" onchange="importBackup(event)">
+  </div>
+  </div>`;
   return html;
 }
 
