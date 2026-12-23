@@ -95,6 +95,8 @@
   .tl-stepbtn-sm { width: 32px; height: 32px; border-radius: 9px; font-size: 14px; }
   .tl-bignum { font-family: 'Oswald', sans-serif; font-size: 34px; font-weight: 700; min-width: 84px; text-align: center; }
   .tl-bignum-sm { font-size: 22px; min-width: 44px; }
+  .tl-weight { width: 130px; font-family: 'Oswald', sans-serif; font-size: 28px; font-weight: 700; text-align: center; padding: 6px 8px; }
+  .tl-weight:focus { outline: 2px solid var(--accent); }
   .tl-empty { color: var(--muted); font-size: 14px; padding: 24px 4px; text-align: center; }
   .tl-tag { font-size: 12px; color: var(--muted); }
   .tl-iconbtn {
@@ -102,6 +104,8 @@
     width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line);
     background: var(--surface2); color: var(--text); cursor: pointer; flex-shrink: 0; font-size: 15px;
   }
+  .tl-iconbtn-sm { width: 36px; height: 36px; }
+  .tl-iconbtn:disabled { opacity: 0.3; }
   .tl-iconbtn.danger { color: var(--danger); }
   .tl-rest-bar {
     position: fixed; bottom: 66px; left: 50%; transform: translateX(-50%);
@@ -202,6 +206,34 @@ const seedPlan = () => ({
   ],
 });
 
+// ---------- Plan-Update 12/2026 (läuft einmalig, auch über bestehende Pläne) ----------
+const PLAN_VERSION = 2;
+function migratePlan(plan) {
+  if ((plan.version || 1) >= PLAN_VERSION) return plan;
+  const norm = (t) => String(t || "").trim().toLowerCase();
+  const ex = (name, targetSets, targetReps) => ({ id: uid(), name, targetSets, targetReps });
+  const days = plan.days.map((d) => ({ ...d, exercises: [...d.exercises] }));
+  const day = (name) => days.find((d) => norm(d.name) === norm(name));
+  const addAfter = (d, afterName, exercise, already) => {
+    if (!d || d.exercises.some((e) => already.test(e.name))) return;
+    const i = d.exercises.findIndex((e) => norm(e.name) === norm(afterName));
+    d.exercises.splice(i === -1 ? d.exercises.length : i + 1, 0, exercise);
+  };
+  // Umbenennen: gleiche ID, Verlauf läuft weiter. Ersetzen: neue ID, eigener Verlauf.
+  const change = (d, oldName, newName, replace) => {
+    if (!d) return;
+    d.exercises = d.exercises.map((e) => norm(e.name) === norm(oldName) ? { ...e, name: newName, id: replace ? uid() : e.id } : e);
+  };
+  const pushA = day("Push A"), pullA = day("Pull A"), pushB = day("Push B");
+  addAfter(pushA, "Hack Squat / Beinpresse", ex("Beinbeuger", 3, "8–12"), /beinbeuger/i);
+  addAfter(pushA, "Schrägbankdrücken KH", ex("Kabelzug Fly", 3, "10–15"), /\bfl(y|ys|ies)\b/i);
+  change(pullA, "Rudern", "Langhantelrudern", false);
+  change(pullA, "Brustpresse", "Bankdrücken", true);
+  change(pullA, "Reverse Pec Deck", "Pec Deck (Reverse Fly)", false);
+  change(pushB, "Kabelrudern", "Rudern", true);
+  return { ...plan, version: PLAN_VERSION, days };
+}
+
 const fmtDate = (iso) => new Date(iso).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit" });
 const fmtDateLong = (iso) => new Date(iso).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "short" });
 const toLocalInputValue = (iso) => {
@@ -220,6 +252,8 @@ function esc(str) { return String(str ?? "").replace(/[&<>"']/g, (c) => ({ "&": 
 // ---------- storage (localStorage, browser-lokal) ----------
 const LS_PLAN = "trainingslog_plan";
 const LS_SESSIONS = "trainingslog_sessions";
+const LS_ACTIVE = "trainingslog_active";
+const LS_PLAN_OLD = "trainingslog_plan_vor_update";
 function loadKey(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -260,9 +294,16 @@ let finishDraft = { duration: "", energy: 6, performance: 6, notes: "" };
 
 function init() {
   let plan = loadKey(LS_PLAN, null);
-  if (!plan) { plan = seedPlan(); saveKey(LS_PLAN, plan); }
-  state.plan = plan;
+  if (plan && (plan.version || 1) < PLAN_VERSION) saveKey(LS_PLAN_OLD, plan);
+  const migrated = migratePlan(plan || seedPlan());
+  if (migrated !== plan) saveKey(LS_PLAN, migrated);
+  state.plan = migrated;
   state.sessions = loadKey(LS_SESSIONS, []);
+  // Laufendes Training nach Neuladen/Schließen der App direkt wieder öffnen (max. 12 h)
+  const active = loadKey(LS_ACTIVE, null);
+  if (active && Date.now() - active.at < 12 * 3600 * 1000 && state.sessions.some((s) => s.id === active.id)) {
+    state.activeSessionId = active.id;
+  }
   render();
 }
 
@@ -306,7 +347,8 @@ function importBackup(event) {
       }
       const ok = confirm("Import überschreibt deine aktuellen Daten auf diesem Gerät. Fortfahren?");
       if (!ok) return;
-      persistPlan(data.plan);
+      setActiveSession(null);
+      persistPlan(migratePlan(data.plan));
       persistSessions(data.sessions);
       render();
       alert("Backup importiert.");
@@ -330,6 +372,8 @@ function renameDay(dayId, name) {
   saveKey(LS_PLAN, state.plan); // kein render() hier, sonst verliert das Feld den Fokus
 }
 function deleteDay(dayId) {
+  const day = state.plan.days.find((d) => d.id === dayId);
+  if (!day || !confirm(`Trainingstag „${day.name}“ mit ${day.exercises.length} Übungen aus dem Plan löschen?`)) return;
   persistPlan({ ...state.plan, days: state.plan.days.filter((d) => d.id !== dayId) });
   render();
 }
@@ -337,7 +381,7 @@ function openExerciseModal(dayId, exerciseId) {
   const day = state.plan.days.find((d) => d.id === dayId);
   const exercise = exerciseId ? day.exercises.find((e) => e.id === exerciseId) : null;
   state.editingExercise = { dayId, exercise };
-  exerciseDraft = exercise ? { name: exercise.name, sets: exercise.targetSets, reps: exercise.targetReps } : { name: "", sets: 3, reps: "8–12" };
+  exerciseDraft = exercise ? { name: exercise.name, sets: exercise.targetSets, reps: exercise.targetReps, dayId, replace: false } : { name: "", sets: 3, reps: "8–12", dayId, replace: false };
   render();
 }
 function closeExerciseModal() { state.editingExercise = null; render(); }
@@ -345,17 +389,44 @@ function saveExercise() {
   const { dayId, exercise } = state.editingExercise;
   const name = exerciseDraft.name.trim();
   if (!name) return;
-  const newEx = { id: exercise?.id || uid(), name, targetSets: Number(exerciseDraft.sets) || 1, targetReps: exerciseDraft.reps || "-" };
+  // Ersetzen = neue ID (eigener Verlauf), sonst bleibt der bisherige Verlauf an der Übung
+  const newEx = { id: exercise && !exerciseDraft.replace ? exercise.id : uid(), name, targetSets: Math.max(1, Math.round(Number(exerciseDraft.sets)) || 1), targetReps: exerciseDraft.reps.trim() || "-" };
+  const targetDayId = exerciseDraft.dayId || dayId;
   const next = { ...state.plan, days: state.plan.days.map((d) => {
-    if (d.id !== dayId) return d;
-    const exists = d.exercises.some((e) => e.id === newEx.id);
-    return { ...d, exercises: exists ? d.exercises.map((e) => (e.id === newEx.id ? newEx : e)) : [...d.exercises, newEx] };
+    let list = d.exercises;
+    if (exercise && d.id === dayId) {
+      list = targetDayId === dayId ? list.map((e) => (e.id === exercise.id ? newEx : e)) : list.filter((e) => e.id !== exercise.id);
+    }
+    if (d.id === targetDayId && (!exercise || targetDayId !== dayId)) list = [...list, newEx];
+    return { ...d, exercises: list };
   })};
+  if (getActiveSession()?.dayId === targetDayId && (!exercise || state.openExerciseId === exercise.id)) {
+    state.openExerciseId = newEx.id;
+    state.plan = next;
+    if (newEx.id !== exercise?.id) prefillInputs(newEx.id);
+  }
   persistPlan(next);
   state.editingExercise = null;
   render();
 }
+function moveExercise(dayId, exerciseId, delta) {
+  persistPlan({ ...state.plan, days: state.plan.days.map((d) => {
+    if (d.id !== dayId) return d;
+    const list = [...d.exercises];
+    const i = list.findIndex((e) => e.id === exerciseId), j = i + delta;
+    if (i === -1 || j < 0 || j >= list.length) return d;
+    [list[i], list[j]] = [list[j], list[i]];
+    return { ...d, exercises: list };
+  })});
+  render();
+}
+function renameSubtitle(dayId, subtitle) {
+  state.plan = { ...state.plan, days: state.plan.days.map((d) => (d.id === dayId ? { ...d, subtitle } : d)) };
+  saveKey(LS_PLAN, state.plan);
+}
 function deleteExercise(dayId, exerciseId) {
+  const ex = state.plan.days.find((d) => d.id === dayId)?.exercises.find((e) => e.id === exerciseId);
+  if (!ex || !confirm(`Übung „${ex.name}“ aus dem Plan entfernen? Bereits eingetragene Sätze bleiben im Verlauf.`)) return;
   persistPlan({ ...state.plan, days: state.plan.days.map((d) => d.id === dayId ? { ...d, exercises: d.exercises.filter((e) => e.id !== exerciseId) } : d) });
   render();
 }
@@ -373,17 +444,46 @@ function nextDayId() {
 // ---------- training ----------
 function getActiveSession() { return state.sessions.find((s) => s.id === state.activeSessionId) || null; }
 
+function setActiveSession(id) {
+  state.activeSessionId = id;
+  saveKey(LS_ACTIVE, id ? { id, at: Date.now() } : null);
+}
+const isOpenSession = (s) => s.finished === false;
+const hasSets = (s) => Object.keys(s.entries).length > 0;
+
+function resumeSession(sessionId) {
+  setActiveSession(sessionId);
+  state.openExerciseId = null;
+  state.tab = "train";
+  render();
+  window.scrollTo(0, 0);
+}
+function deleteSession(sessionId) {
+  const s = state.sessions.find((x) => x.id === sessionId);
+  if (!s) return;
+  if (!confirm(`Training „${s.dayName}“ vom ${fmtDate(s.date)} mit allen Sätzen löschen? Das lässt sich nicht rückgängig machen.`)) return;
+  if (state.activeSessionId === sessionId) {
+    setActiveSession(null);
+    state.openExerciseId = null;
+    dismissRest();
+  }
+  persistSessions(state.sessions.filter((x) => x.id !== sessionId));
+  render();
+}
+
 function startWorkout(dayId) {
   const day = state.plan.days.find((d) => d.id === dayId);
   if (!day) return;
-  const session = { id: uid(), date: new Date().toISOString(), dayId: day.id, dayName: day.name, entries: {}, duration: null, energy: null, performance: null, notes: "" };
+  const session = { id: uid(), date: new Date().toISOString(), dayId: day.id, dayName: day.name, entries: {}, duration: null, energy: null, performance: null, notes: "", finished: false };
   persistSessions([session, ...state.sessions]);
-  state.activeSessionId = session.id;
+  setActiveSession(session.id);
   state.openExerciseId = day.exercises[0]?.id ?? null;
+  if (state.openExerciseId) prefillInputs(state.openExerciseId);
   render();
 }
 function lastSetFor(exerciseId) {
-  for (const s of state.sessions) {
+  const active = getActiveSession();
+  for (const s of active ? [active, ...state.sessions] : state.sessions) {
     const entry = s.entries[exerciseId];
     if (entry && entry.sets.length) return entry.sets[entry.sets.length - 1];
   }
@@ -401,15 +501,16 @@ function findExerciseInSession(exerciseId) {
   if (entry) return { id: exerciseId, name: entry.name, targetSets: entry.sets.length, targetReps: "-" };
   return null;
 }
+function prefillInputs(exerciseId) {
+  const exercise = findExerciseInSession(exerciseId);
+  const last = lastSetFor(exerciseId);
+  state.inputWeight = last ? last.weight : 20;
+  state.inputReps = last ? last.reps : Number(String(exercise?.targetReps || "").match(/\d+/)?.[0] || 8);
+  state.inputRir = last && last.rir != null ? last.rir : 2;
+}
 function openExerciseLogger(exerciseId) {
   state.openExerciseId = state.openExerciseId === exerciseId ? null : exerciseId;
-  if (state.openExerciseId === exerciseId) {
-    const exercise = findExerciseInSession(exerciseId);
-    const last = lastSetFor(exerciseId);
-    state.inputWeight = last ? last.weight : 20;
-    state.inputReps = last ? last.reps : Number(String(exercise?.targetReps || "").match(/\d+/)?.[0] || 8);
-    state.inputRir = last && last.rir != null ? last.rir : 2;
-  }
+  if (state.openExerciseId === exerciseId) prefillInputs(exerciseId);
   render();
 }
 function logSet(exerciseId) {
@@ -437,7 +538,8 @@ function deleteSet(exerciseId, index) {
   render();
 }
 function openFinishModal() {
-  finishDraft = { duration: "", energy: 6, performance: 6, notes: "" };
+  const s = getActiveSession();
+  finishDraft = { duration: s?.duration ?? "", energy: s?.energy ?? 6, performance: s?.performance ?? 6, notes: s?.notes ?? "" };
   state.showFinishModal = true;
   render();
 }
@@ -445,16 +547,23 @@ function closeFinishModal() { state.showFinishModal = false; render(); }
 function saveFinish() {
   const activeSession = getActiveSession();
   if (!activeSession) return;
-  const meta = { duration: finishDraft.duration ? Number(finishDraft.duration) : null, energy: finishDraft.energy, performance: finishDraft.performance, notes: finishDraft.notes.trim() };
+  const meta = { duration: finishDraft.duration ? Number(finishDraft.duration) : null, energy: finishDraft.energy, performance: finishDraft.performance, notes: finishDraft.notes.trim(), finished: true };
   persistSessions(state.sessions.map((s) => (s.id === activeSession.id ? { ...activeSession, ...meta } : s)));
   state.showFinishModal = false;
-  state.activeSessionId = null;
+  setActiveSession(null);
   state.openExerciseId = null;
   dismissRest();
   state.tab = "history";
   render();
 }
-function backToChooseDay() { state.activeSessionId = null; render(); }
+function backToChooseDay() {
+  const s = getActiveSession();
+  setActiveSession(null);
+  state.openExerciseId = null;
+  // Gerade erst gestartet und noch nichts eingetragen: nicht als leeres Training stehen lassen
+  if (s && isOpenSession(s) && !hasSets(s)) persistSessions(state.sessions.filter((x) => x.id !== s.id));
+  render();
+}
 function updateSessionDate(sessionId, isoDate) {
   persistSessions(state.sessions.map((s) => (s.id === sessionId ? { ...s, date: isoDate } : s)));
   state.editingDateId = null;
@@ -555,16 +664,19 @@ function renderPlanView() {
       </div>`;
     if (isOpen) {
       html += `<div style="padding:0 16px 16px;">
-        <input class="tl-input" style="margin-bottom:10px;" value="${esc(day.name)}" oninput="renameDay('${day.id}', this.value)" placeholder="Name des Trainingstags" />`;
-      day.exercises.forEach((ex) => {
+        <input class="tl-input" style="margin-bottom:10px;" value="${esc(day.name)}" oninput="renameDay('${day.id}', this.value)" placeholder="Name des Trainingstags" />
+        <input class="tl-input" style="margin-bottom:10px;" value="${esc(day.subtitle)}" oninput="renameSubtitle('${day.id}', this.value)" placeholder="Schwerpunkt, z.B. Brust + Quads" />`;
+      day.exercises.forEach((ex, i) => {
         html += `<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line);">
           <div>
             <div style="font-size:14px;font-weight:600;">${esc(ex.name)}</div>
             <div class="tl-tag">${ex.targetSets} × ${esc(ex.targetReps)} Wdh. · RIR 1–2</div>
           </div>
-          <div style="display:flex;gap:8px;">
-            <button class="tl-iconbtn" onclick="openExerciseModal('${day.id}','${ex.id}')">✎</button>
-            <button class="tl-iconbtn danger" onclick="deleteExercise('${day.id}','${ex.id}')">🗑</button>
+          <div style="display:flex;gap:6px;margin-left:8px;">
+            <button class="tl-iconbtn tl-iconbtn-sm" aria-label="Nach oben" ${i === 0 ? "disabled" : ""} onclick="moveExercise('${day.id}','${ex.id}',-1)">↑</button>
+            <button class="tl-iconbtn tl-iconbtn-sm" aria-label="Nach unten" ${i === day.exercises.length - 1 ? "disabled" : ""} onclick="moveExercise('${day.id}','${ex.id}',1)">↓</button>
+            <button class="tl-iconbtn tl-iconbtn-sm" aria-label="Bearbeiten" onclick="openExerciseModal('${day.id}','${ex.id}')">✎</button>
+            <button class="tl-iconbtn tl-iconbtn-sm danger" aria-label="Entfernen" onclick="deleteExercise('${day.id}','${ex.id}')">🗑</button>
           </div>
         </div>`;
       });
@@ -605,6 +717,15 @@ function renderExerciseModalHtml() {
           <input class="tl-input" type="number" min="1" placeholder="Sätze" value="${exerciseDraft.sets}" oninput="exerciseDraft.sets=this.value" />
           <input class="tl-input" placeholder="Wdh. z.B. 8–12" value="${esc(exerciseDraft.reps)}" oninput="exerciseDraft.reps=this.value" />
         </div>
+        <label class="tl-tag">Trainingstag
+          <select class="tl-input" style="margin-top:6px;" onchange="exerciseDraft.dayId=this.value">
+            ${state.plan.days.map((d) => `<option value="${d.id}" ${d.id === exerciseDraft.dayId ? "selected" : ""}>${esc(d.name)}</option>`).join("")}
+          </select>
+        </label>
+        ${isEdit ? `<label style="display:flex;gap:10px;align-items:flex-start;font-size:14px;line-height:1.4;padding:4px 0;">
+          <input type="checkbox" style="width:20px;height:20px;flex-shrink:0;accent-color:var(--accent);" ${exerciseDraft.replace ? "checked" : ""} onchange="exerciseDraft.replace=this.checked" />
+          <span>Durch andere Übung ersetzen<br><span class="tl-tag">Startet einen neuen Verlauf statt den bisherigen weiterzuführen.</span></span>
+        </label>` : ""}
       </div>
       <div style="display:flex;gap:10px;margin-top:18px;">
         <button class="tl-btn tl-btn-ghost" style="flex:1;" onclick="closeExerciseModal()">Abbrechen</button>
@@ -624,6 +745,18 @@ function renderTrainView() {
     const orderedDays = [...plan.days].sort((a, b) => (a.id === nId ? -1 : b.id === nId ? 1 : 0));
     let html = `<div class="tl-section">
       <div style="color:var(--muted);font-size:13px;margin-bottom:14px;line-height:1.5;">Wähle deinen Trainingstag, um Gewichte, Wiederholungen und RIR direkt im Studio einzutragen.</div>`;
+    state.sessions.filter(isOpenSession).forEach((s) => {
+      const sets = Object.values(s.entries).reduce((a, e) => a + e.sets.length, 0);
+      html += `<div class="tl-card tl-suggested" style="padding:16px;">
+        <div class="tl-tag" style="color:var(--accent);font-weight:600;">LAUFENDES TRAINING</div>
+        <div class="tl-display" style="font-size:18px;margin:4px 0;">${esc(s.dayName)}</div>
+        <div class="tl-tag" style="margin-bottom:14px;">${fmtDateLong(s.date)} · ${sets} ${sets === 1 ? "Satz" : "Sätze"}</div>
+        <div style="display:flex;gap:10px;">
+          <button class="tl-btn tl-btn-primary" style="flex:1;" onclick="resumeSession('${s.id}')">▶ Fortsetzen</button>
+          <button class="tl-iconbtn danger" style="width:52px;height:52px;" aria-label="Training löschen" onclick="deleteSession('${s.id}')">🗑</button>
+        </div>
+      </div>`;
+    });
     orderedDays.forEach((day) => {
       const isSuggested = day.id === nId;
       html += `<div class="tl-card ${isSuggested ? "tl-suggested" : ""}" style="padding:16px;">
@@ -644,11 +777,15 @@ function renderTrainView() {
   }
 
   const day = plan.days.find((d) => d.id === activeSession.dayId);
-  const exercises = day ? day.exercises : Object.entries(activeSession.entries).map(([id, e]) => ({ id, name: e.name, targetSets: e.sets.length, targetReps: "-" }));
+  // Übungen, die nicht mehr im Plan stehen, aber hier schon Sätze haben, bleiben sichtbar
+  const planned = day ? day.exercises : [];
+  const exercises = [...planned, ...Object.entries(activeSession.entries)
+    .filter(([id]) => !planned.some((e) => e.id === id))
+    .map(([id, e]) => ({ id, name: e.name, targetSets: e.sets.length, targetReps: "-" }))];
 
   let html = `<div class="tl-section">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-      <button class="tl-btn tl-btn-ghost" style="padding:8px 12px;" onclick="backToChooseDay()">← Ändern</button>
+      <button class="tl-btn tl-btn-ghost" style="padding:8px 12px;" onclick="backToChooseDay()">← Übersicht</button>
       <div style="text-align:right;">
         <div class="tl-display" style="font-size:16px;">${esc(activeSession.dayName)}</div>
         ${day?.subtitle ? `<div class="tl-tag">${esc(day.subtitle)}</div>` : ""}
@@ -683,24 +820,36 @@ function renderTrainView() {
         html += `<div style="display:flex;flex-direction:column;gap:6px;margin:12px 0;">`;
         entry.sets.forEach((s, i) => {
           html += `<div style="display:flex;align-items:center;justify-content:space-between;background:var(--surface2);border-radius:10px;padding:8px 12px;">
-            <span style="font-size:14px;">Satz ${i + 1}: <strong>${s.weight} kg</strong> × ${s.reps} Wdh. · RIR ${s.rir}</span>
+            <span style="font-size:14px;">Satz ${i + 1}: <strong>${fmtKg(s.weight)} kg</strong> × ${s.reps} Wdh. · RIR ${s.rir}</span>
             <button onclick="deleteSet('${ex.id}', ${i})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:16px;">✕</button>
           </div>`;
         });
         html += `</div>`;
       }
-      html += `<div style="display:flex;gap:10px;margin:16px 0 18px;">
-        ${renderMiniStepper("KG", "inputWeight", state.inputWeight, 2.5)}
+      html += `<div style="margin:16px 0 0;text-align:center;">
+        <div class="tl-tag" style="margin-bottom:6px;">KG</div>
+        <div style="display:flex;align-items:center;justify-content:center;gap:10px;">
+          <button class="tl-stepbtn" aria-label="2,5 kg weniger" onclick="adjustInput('inputWeight', -2.5, 0)">−</button>
+          <input class="tl-input tl-weight" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Gewicht in kg"
+            value="${fmtKg(state.inputWeight)}" onfocus="this.select()" oninput="typeWeight(this.value)"
+            onblur="this.value=fmtKg(state.inputWeight)" onkeydown="if(event.key==='Enter')this.blur()" />
+          <button class="tl-stepbtn" aria-label="2,5 kg mehr" onclick="adjustInput('inputWeight', 2.5, 0)">+</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;margin:16px 0 18px;">
         ${renderMiniStepper("WDH.", "inputReps", state.inputReps, 1)}
         ${renderMiniStepper("RIR", "inputRir", state.inputRir, 1, 0)}
       </div>
       <button class="tl-btn tl-btn-primary" onclick="logSet('${ex.id}')">✓ Satz eintragen</button>
+      ${planned.some((e) => e.id === ex.id) ? `<button class="tl-btn tl-btn-ghost" style="width:100%;margin-top:10px;" onclick="openExerciseModal('${day.id}','${ex.id}')">✎ Übung ändern</button>` : ""}
       </div>`;
     }
     html += `</div>`;
   });
 
-  html += `<button class="tl-btn tl-btn-primary" style="margin-top:8px;background:var(--surface2);color:var(--text);border:1px solid var(--line);" onclick="openFinishModal()">Training beenden</button></div>`;
+  if (day) html += `<button class="tl-btn tl-btn-ghost" style="width:100%;margin-top:4px;" onclick="openExerciseModal('${day.id}', null)">+ Übung hinzufügen</button>`;
+  html += `<button class="tl-btn tl-btn-primary" style="margin-top:10px;background:var(--surface2);color:var(--text);border:1px solid var(--line);" onclick="openFinishModal()">Training beenden</button>
+    <button class="tl-btn tl-btn-ghost" style="width:100%;margin-top:10px;color:var(--danger);" onclick="deleteSession('${activeSession.id}')">🗑 Training löschen</button></div>`;
   return html;
 }
 
@@ -713,6 +862,12 @@ function renderMiniStepper(label, stateKey, value, step, min = 0) {
       <button class="tl-stepbtn tl-stepbtn-sm" onclick="adjustInput('${stateKey}', ${step}, ${min})">+</button>
     </div>
   </div>`;
+}
+const fmtKg = (v) => String(v).replace(".", ",");
+function typeWeight(raw) {
+  const t = raw.trim().replace(",", ".");
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(t)) return; // leer/ungültig: letzter Wert bleibt
+  state.inputWeight = Math.min(999, +Number(t).toFixed(2)); // kein render(), sonst verliert das Feld den Fokus
 }
 function adjustInput(key, delta, min) {
   state[key] = Math.max(min, +(state[key] + delta).toFixed(2));
@@ -798,6 +953,10 @@ function renderHistoryView() {
       </div>`;
     if (isOpen) {
       html += `<div style="padding:0 16px 16px;">`;
+      html += `<div style="display:flex;gap:10px;padding:4px 0 14px;">
+        <button class="tl-btn tl-btn-ghost" style="flex:1;" onclick="resumeSession('${s.id}')">▶ Fortsetzen</button>
+        <button class="tl-btn tl-btn-ghost" style="flex:1;color:var(--danger);" onclick="deleteSession('${s.id}')">🗑 Löschen</button>
+      </div>`;
       if (state.editingDateId === s.id) {
         html += `<div style="padding:10px 0;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;">
           <input class="tl-input" type="datetime-local" value="${state.dateDraft}" oninput="state.dateDraft=this.value" />
@@ -818,7 +977,7 @@ function renderHistoryView() {
         html += `<div style="padding:10px 0;border-top:1px solid var(--line);">
           <div style="font-weight:600;font-size:14px;margin-bottom:6px;">${esc(e.name)}</div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;">
-            ${e.sets.map((set) => `<span class="tl-tag" style="background:var(--surface2);padding:4px 8px;border-radius:8px;">${set.weight} kg × ${set.reps}${set.rir != null ? ` · RIR ${set.rir}` : ""}</span>`).join("")}
+            ${e.sets.map((set) => `<span class="tl-tag" style="background:var(--surface2);padding:4px 8px;border-radius:8px;">${fmtKg(set.weight)} kg × ${set.reps}${set.rir != null ? ` · RIR ${set.rir}` : ""}</span>`).join("")}
           </div>
         </div>`;
       });
