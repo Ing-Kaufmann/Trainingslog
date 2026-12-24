@@ -10,8 +10,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-  * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; }
+  * { box-sizing: border-box; touch-action: manipulation; } /* kein Zoom bei Doppeltipp */
+  html, body { margin: 0; padding: 0; -webkit-text-size-adjust: 100%; }
   body {
     --bg: #18171A;
     --surface: #201F22;
@@ -69,7 +69,7 @@
   .tl-btn-ghost { background: transparent; color: var(--text); border: 1px solid var(--line); min-height: 44px; }
   .tl-input {
     background: var(--surface2); border: 1px solid var(--line); color: var(--text);
-    border-radius: 10px; padding: 10px 12px; font-family: 'Inter', sans-serif; font-size: 15px;
+    border-radius: 10px; padding: 10px 12px; font-family: 'Inter', sans-serif; font-size: 16px;
     width: 100%;
   }
   textarea.tl-input { resize: vertical; min-height: 64px; font-family: 'Inter', sans-serif; }
